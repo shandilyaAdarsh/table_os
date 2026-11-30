@@ -35,7 +35,7 @@ export interface QrSession {
   branch_id: string;
   table_id: string;
   table_session_id?: string | null;
-  qr_code_id: string;
+  qr_code_id: string | null;
   nonce_id: string;
   session_token: string;
   is_active: boolean;
