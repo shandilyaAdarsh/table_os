@@ -776,7 +776,7 @@ export async function getOrder(tenantId: string, id: string): Promise<ordersRepo
 export async function listBranchOrders(
   tenantId: string,
   branchId: string,
-  filters?: { status?: ordersRepo.OrderStatus; activeOnly?: boolean; tableId?: string }
+  filters?: ordersRepo.ListOrdersFilters
 ): Promise<ordersRepo.Order[]> {
   return ordersRepo.listOrdersByBranch(tenantId, branchId, filters);
 }

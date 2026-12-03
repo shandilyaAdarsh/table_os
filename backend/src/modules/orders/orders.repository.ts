@@ -244,48 +244,75 @@ export async function getOrderByIdempotencyKey(tenantId: string, idempotencyKey:
   return data as Order | null;
 }
 
+export interface ListOrdersFilters {
+  status?: OrderStatus;
+  activeOnly?: boolean;
+  tableId?: string;
+  days?: number;
+  from?: string;
+  to?: string;
+  all?: boolean;
+  limit?: number;
+}
+
+export function resolveOrderDateWindow(
+  filters?: ListOrdersFilters,
+  now = new Date()
+): { fromIso: string | null; toIso: string | null; limit: number } {
+  const limit = Math.min(Math.max(filters?.limit ?? 200, 1), 500);
+  if (filters?.from || filters?.to) {
+    return {
+      fromIso: filters.from ? new Date(filters.from).toISOString() : null,
+      toIso: filters.to ? new Date(filters.to).toISOString() : null,
+      limit,
+    };
+  }
+  if (filters?.all) {
+    return { fromIso: null, toIso: null, limit };
+  }
+  const days = filters?.days ?? 7;
+  const cutoff = new Date(now.getTime() - days * 86_400_000);
+  return { fromIso: cutoff.toISOString(), toIso: null, limit };
+}
+
+function applyListOrdersFilters(query: any, filters?: ListOrdersFilters) {
+  const { fromIso, toIso, limit } = resolveOrderDateWindow(filters);
+  let q = query;
+  if (fromIso) q = q.gte('created_at', fromIso);
+  if (toIso) q = q.lte('created_at', toIso);
+  if (filters?.status) {
+    q = q.eq('status', filters.status);
+  } else if (filters?.activeOnly) {
+    // Active kitchen/table orders excluding terminal states (delivered, completed, cancelled, sync_conflict)
+    q = q.in('status', ['pending', 'accepted', 'preparing', 'ready']);
+  }
+  if (filters?.tableId) {
+    q = q.eq('table_id', filters.tableId);
+  }
+  return q.order('created_at', { ascending: false }).limit(limit);
+}
+
 export async function listOrdersByBranch(
   tenantId: string,
   branchId: string,
-  filters?: { status?: OrderStatus; activeOnly?: boolean; tableId?: string }
+  filters?: ListOrdersFilters
 ): Promise<OrderWithItems[]> {
-  const sevenDaysAgo = new Date();
-  sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-
-  let query = supabaseAdmin
+  const baseQuery = supabaseAdmin
     .from('orders')
     .select('*, snapshot:order_snapshots!orders_order_snapshot_id_fkey(id, items:order_item_snapshots(id, menu_item_id, item_name_snapshot, quantity, unit_price_minor, line_total_minor))')
     .eq('tenant_id', tenantId)
-    .eq('branch_id', branchId)
-    .gte('created_at', sevenDaysAgo.toISOString());
+    .eq('branch_id', branchId);
 
-  if (filters?.status) {
-    query = query.eq('status', filters.status);
-  } else if (filters?.activeOnly) {
-    // Active kitchen/table orders excluding terminal states (delivered, completed, cancelled, sync_conflict)
-    query = query.in('status', ['pending', 'accepted', 'preparing', 'ready']);
-  }
-
-  if (filters?.tableId) {
-    query = query.eq('table_id', filters.tableId);
-  }
-
-  const { data, error } = await query.order('created_at', { ascending: false }).limit(200);
+  const { data, error } = await applyListOrdersFilters(baseQuery, filters);
 
   if (error) {
     // Fallback: plain orders without items
-    let plainQuery = supabaseAdmin
-      .from('orders').select('*').eq('tenant_id', tenantId).eq('branch_id', branchId)
-      .gte('created_at', sevenDaysAgo.toISOString());
-    if (filters?.status) {
-      plainQuery = plainQuery.eq('status', filters.status);
-    } else if (filters?.activeOnly) {
-      plainQuery = plainQuery.in('status', ['pending', 'accepted', 'preparing', 'ready']);
-    }
-    if (filters?.tableId) {
-      plainQuery = plainQuery.eq('table_id', filters.tableId);
-    }
-    const { data: plain } = await plainQuery.order('created_at', { ascending: false }).limit(200);
+    const plainBase = supabaseAdmin
+      .from('orders')
+      .select('*')
+      .eq('tenant_id', tenantId)
+      .eq('branch_id', branchId);
+    const { data: plain } = await applyListOrdersFilters(plainBase, filters);
     return (plain || []).map((o: any) => ({ ...o, items: [], total_amount: 0 })) as OrderWithItems[];
   }
 
@@ -309,20 +336,22 @@ export async function listOrdersByBranch(
     const orderIds = ordersMissingItems.map((o: any) => o.id);
     const { data: directItems } = await supabaseAdmin
       .from('order_items')
-      .select('id, order_id, menu_item_id, name, quantity, unit_price, total_price')
+      .select('id, order_id, menu_item_id, name, qty, unit_price')
       .in('order_id', orderIds);
 
     if (directItems && directItems.length > 0) {
       const itemsByOrderId = new Map<string, any[]>();
       for (const item of directItems) {
+        const qty = Number(item.qty || 1);
+        const unitPrice = Number(item.unit_price || 0);
         const list = itemsByOrderId.get(item.order_id) || [];
         list.push({
           id: item.id || '',
           menu_item_id: item.menu_item_id || '',
           name: item.name,
-          qty: item.quantity,
-          unit_price: Number(item.unit_price || 0),
-          line_total: Number(item.total_price || 0),
+          qty,
+          unit_price: unitPrice,
+          line_total: unitPrice * qty,
         });
         itemsByOrderId.set(item.order_id, list);
       }

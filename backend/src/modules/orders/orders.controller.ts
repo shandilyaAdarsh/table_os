@@ -47,6 +47,11 @@ const transitionStatusSchema = z.object({
   cancellationReason: z.string().max(500).optional(),
 });
 
+const isoDateOpt = z
+  .string()
+  .refine((val) => !Number.isNaN(Date.parse(val)), 'Invalid ISO date')
+  .optional();
+
 const listOrdersQuerySchema = z.object({
   branchId: z.string().uuid(),
   status: z.enum([
@@ -56,6 +61,11 @@ const listOrdersQuerySchema = z.object({
   active: z.preprocess((val) => val === 'true' || val === true, z.boolean()).optional(),
   activeOnly: z.preprocess((val) => val === 'true' || val === true, z.boolean()).optional(),
   tableId: z.string().uuid().optional(),
+  days: z.coerce.number().int().min(1).max(3650).optional(),
+  from: isoDateOpt,
+  to: isoDateOpt,
+  all: z.preprocess((val) => val === 'true' || val === true, z.boolean()).optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
 });
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -289,11 +299,20 @@ export async function listBranchOrders(req: any, res: Response, next: any): Prom
       throw new AppError('Missing tenant identification context.', 400, ErrorCode.BAD_REQUEST);
     }
 
-    const { branchId, status, active, activeOnly, tableId } = parsed.data;
+    const { branchId, status, active, activeOnly, tableId, days, from, to, all, limit } = parsed.data;
+    if (from && to && Date.parse(from) > Date.parse(to)) {
+      throw new AppError('from date must be before to date', 400, ErrorCode.VALIDATION_ERROR);
+    }
+
     const orders = await ordersService.listBranchOrders(tenantId, branchId, {
       status: status as OrderStatus,
       activeOnly: active || activeOnly,
       tableId,
+      days,
+      from,
+      to,
+      all,
+      limit,
     });
     res.status(200).json({ status: 'success', data: { orders } });
   } catch (err) {
