@@ -12,6 +12,7 @@ dist
 dist-ssr
 *.local
 .env
+.env.bak
 tmp_*.mjs
 
 # Editor directories and files
